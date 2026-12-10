@@ -41,7 +41,10 @@ class AppController extends Controller
     {
         parent::initialize();
 
-        $this->loadComponent('Flash');
+        // The Authentication middleware attaches the JWT service to every
+        // request, so the component is always available. Non-API controllers
+        // simply never call it.
+        $this->loadComponent('Authentication.Authentication');
 
         /*
          * Enable the following component for recommended CakePHP form protection settings.

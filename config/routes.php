@@ -79,6 +79,22 @@ return function (RouteBuilder $routes): void {
     });
 
     /*
+     * JSON API scope: no CSRF (stateless JWT), no cookies, no HTML fallback.
+     */
+    $routes->scope('/api', ['prefix' => 'Api'], function (RouteBuilder $builder): void {
+        $builder->setExtensions(['json']);
+
+        // POST /api/register — create an account.
+        $builder->connect('/register', ['controller' => 'Users', 'action' => 'register']);
+
+        // POST /api/login — exchange credentials for a JWT.
+        $builder->connect('/login', ['controller' => 'Users', 'action' => 'login']);
+
+        // POST /api/logout — protected; discards the current identity.
+        $builder->connect('/logout', ['controller' => 'Users', 'action' => 'logout']);
+    });
+
+    /*
      * If you need a different set of middleware or none at all,
      * open new scope and define routes there.
      *

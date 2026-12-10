@@ -17,6 +17,12 @@ declare(strict_types=1);
 namespace App;
 
 use App\Middleware\HostHeaderMiddleware;
+use Authentication\AuthenticationService;
+use Authentication\AuthenticationServiceInterface;
+use Authentication\AuthenticationServiceProviderInterface;
+use Authentication\AuthenticationInterface;
+use Authentication\Identifier\IdentifierInterface;
+use Authentication\Middleware\AuthenticationMiddleware;
 use Cake\Core\Configure;
 use Cake\Core\ContainerInterface;
 use Cake\Datasource\FactoryLocator;
@@ -29,6 +35,8 @@ use Cake\Http\MiddlewareQueue;
 use Cake\ORM\Locator\TableLocator;
 use Cake\Routing\Middleware\AssetMiddleware;
 use Cake\Routing\Middleware\RoutingMiddleware;
+use Psr\Http\Message\ServerRequestInterface;
+use App\Middleware\JwtRevocationMiddleware;
 
 /**
  * Application setup class.
@@ -36,9 +44,10 @@ use Cake\Routing\Middleware\RoutingMiddleware;
  * This defines the bootstrapping logic and middleware layers you
  * want to use in your application.
  *
+ * @implements \Authentication\AuthenticationServiceProviderInterface
  * @extends \Cake\Http\BaseApplication<\App\Application>
  */
-class Application extends BaseApplication
+class Application extends BaseApplication implements AuthenticationServiceProviderInterface
 {
     /**
      * Load all the application configuration and bootstrap logic.
@@ -49,6 +58,8 @@ class Application extends BaseApplication
     {
         // Call parent to load bootstrap from files.
         parent::bootstrap();
+
+        $this->addPlugin('Authentication');
 
         // By default, does not allow fallback classes.
         FactoryLocator::add(
@@ -93,11 +104,76 @@ class Application extends BaseApplication
 
             // Cross Site Request Forgery (CSRF) Protection Middleware
             // https://book.cakephp.org/5/en/security/csrf.html#cross-site-request-forgery-csrf-middleware
-            ->add(new CsrfProtectionMiddleware([
-                'httponly' => true,
-            ]));
+            // Skipped for /api — those routes are stateless and authenticated
+            // by JWT bearer tokens, so cookie-based CSRF does not apply.
+            ->add(function ($request, $handler) use ($middlewareQueue) {
+                $csrf = new CsrfProtectionMiddleware(['httponly' => true]);
+                $path = $request->getUri()->getPath();
+                if (str_starts_with($path, '/api')) {
+                    return $handler->handle($request);
+                }
+                return $csrf->process($request, $handler);
+            })
+
+            ->add(new JwtRevocationMiddleware())
+
+            // Attach the Authentication service (JWT) to every request.
+            // Unauthenticated calls are allowed per action via
+            // AuthenticationComponent::addUnauthenticatedActions().
+            ->add(new AuthenticationMiddleware($this));
 
         return $middlewareQueue;
+    }
+
+    /**
+     * Build the JWT-based Authentication service used by the API.
+     *
+     * The Password identifier validates credentials on login, and the
+     * JwtSubject identifier resolves a user from a signed token on
+     * subsequent (protected) requests.
+     *
+     * @param \Psr\Http\Message\ServerRequestInterface $request Incoming request.
+     * @return \Authentication\AuthenticationServiceInterface
+     */
+    public function getAuthenticationService(ServerRequestInterface $request): AuthenticationServiceInterface
+    {
+        $service = new AuthenticationService();
+
+        // Resolve users from the users table by email (used as username).
+        $fields = [
+            'username' => 'email',
+            'password' => 'password',
+        ];
+
+        $service->loadIdentifier('Authentication.Password', [
+            'fields' => $fields,
+            'resolver' => [
+                'className' => 'Authentication.Orm',
+                'userModel' => 'Users',
+            ],
+        ]);
+
+        $service->loadIdentifier('Authentication.JwtSubject', [
+            'resolver' => [
+                'className' => 'Authentication.Orm',
+                'userModel' => 'Users',
+            ],
+        ]);
+
+        // Stateful JWT authenticator: verifies the Authorization: Bearer header
+        // and issues tokens on login. Payload is placed on the request as 'jwt'.
+        $service->loadAuthenticator('Authentication.Jwt', [
+            'secret' => Configure::read('Security.salt'),
+            'returnPayload' => true,
+        ]);
+
+        // Form data authenticator for the login action.
+        $service->loadAuthenticator('Authentication.Form', [
+            'fields' => $fields,
+            'loginUrl' => '/api/login',
+        ]);
+
+        return $service;
     }
 
     /**
